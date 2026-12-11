@@ -11,6 +11,8 @@ It runs in one of two modes, depending on which side is classic:
 
 MQTT topics (both modes): `openpiste/{piste_id}/software/efp1` (CMS→apparatus) and `openpiste/{piste_id}/apparatus/efp1` (apparatus→CMS).
 
+Each MQTT message carries exactly one EFP1.1 message: a UDP datagram that contains several is split at each `|EFP1.1|` tag and published as separate MQTT messages (Level 1 §6 and §8).
+
 ## Mode `cms-side` — classic CMS, OpenPiste apparatus
 
 ```
