@@ -67,6 +67,9 @@ function pisteIp(piste) {
   return piste.ip || `${subnet}.${ipBase + piste.number}`;
 }
 
+// EFP1.1 command: the second field ("|EFP1.1|INFO|..." -> "INFO").
+const efp1Command = msg => msg.toString('latin1').split('|')[2] || '';
+
 const topicSoftware  = piste => `openpiste/${piste.id}/software/efp1`;
 const topicApparatus = piste => `openpiste/${piste.id}/apparatus/efp1`;
 
@@ -191,8 +194,12 @@ function startApparatusSide() {
       }
       return;
     }
-    mqttClient.publish(topicApparatus(piste), msg, { qos: 0, retain: false });
-    log(`[${piste.id}] UDP→MQTT  from=${rinfo.address}  bytes=${msg.length}`);
+    // Level 1 §4.6: INFO is retained, so a late-joining subscriber gets the
+    // current state at once; NEXT/PREV are not, which leaves the retained
+    // INFO in place.
+    const retain = efp1Command(msg) === 'INFO';
+    mqttClient.publish(topicApparatus(piste), msg, { qos: 0, retain });
+    log(`[${piste.id}] UDP→MQTT  from=${rinfo.address}  bytes=${msg.length}${retain ? '  retained' : ''}`);
   });
 
   sock.on('error', err => {

@@ -29,6 +29,7 @@ const PEER_IP     = '127.0.0.2';   // address of the simulated UDP peer
 const TIMEOUT_MS  = 3000;
 
 const FAKE_HELLO = Buffer.from('|EFP1.1|HELLO|1|TestComp|||||||||||||||||');
+const FAKE_NEXT  = Buffer.from('|EFP1.1|NEXT|1|TestComp|||||||||||||||||');
 const FAKE_INFO  = Buffer.from('|EFP1.1|INFO|1|TestComp|1|1|1|1|3:00|000|I|E|N|H|REF|||%||||||||||||||%||||||||||||||%|');
 
 const verbose = process.argv.includes('--verbose') || process.argv.includes('-v');
@@ -68,6 +69,8 @@ function bindUdp(ip) {
 
 const nextMqtt = (client, topic) => new Promise(resolve =>
   client.on('message', (t, p) => { if (t === topic) resolve(p); }));
+const nextMqttPacket = (client, topic) => new Promise(resolve =>
+  client.on('message', (t, p, packet) => { if (t === topic) resolve(packet); }));
 const nextUdp = sock => new Promise(resolve =>
   sock.once('message', (msg, rinfo) => resolve({ msg, rinfo })));
 
@@ -126,6 +129,29 @@ async function testApparatusSide() {
     const { msg, rinfo } = await withTimeout(gotUdp, 'HELLO at apparatus');
     check('software/efp1 → apparatus UDP', msg.equals(FAKE_HELLO));
     check(`apparatus sees CMS at ${BRIDGE_IP}`, rinfo.address === BRIDGE_IP);
+
+    // NEXT is relayed but not retained, so the broker keeps the last INFO
+    // (Level 1 §4.6).
+    const gotNext = nextMqttPacket(cms, `openpiste/${PISTE_ID}/apparatus/efp1`);
+    apparatus.send(FAKE_NEXT, UDP_PORT, BRIDGE_IP);
+    const pn = await withTimeout(gotNext, 'apparatus NEXT on apparatus/efp1');
+    check('apparatus UDP NEXT → apparatus/efp1', pn.payload.equals(FAKE_NEXT));
+    await sleep(200);
+
+    // A late subscriber gets the INFO, retained.
+    const late = await connectMqtt();
+    try {
+      const gotRetained = nextMqttPacket(late, `openpiste/${PISTE_ID}/apparatus/efp1`);
+      late.subscribe(`openpiste/${PISTE_ID}/apparatus/efp1`);
+      const pr = await withTimeout(gotRetained, 'retained INFO for a late subscriber');
+      check('INFO retained, not replaced by NEXT',
+            pr.retain && pr.payload.equals(FAKE_INFO));
+    } finally {
+      // Clear the retained test message from the broker.
+      await new Promise(r => late.publish(`openpiste/${PISTE_ID}/apparatus/efp1`, '',
+                                          { qos: 0, retain: true }, r));
+      late.end();
+    }
   } finally {
     apparatus.close(); cms.end(); bridge.cleanup();
   }
