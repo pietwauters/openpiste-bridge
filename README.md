@@ -92,7 +92,7 @@ mosquitto_sub -v -t 'openpiste/+/software/efp1'   # watch what the CMS sends
 
 ## Protocol specification
 
-This bridge implements the UDP–MQTT relay described in **[OpenPiste Protocol — Level 1](https://github.com/pietwauters/esp32scoringdeviceMqtt/blob/main/docs/level1.md)** (§7 "The UDP–MQTT bridge"). That document covers topic structure, QoS rules, deployment scenarios, and the fixed-IP constraint.
+This bridge implements the UDP–MQTT relay described in **[OpenPiste Protocol — Level 1](https://github.com/OpenPiste/protocols/blob/main/docs/level1.md)** (§8 "Bridging from UDP"). That document covers topic structure, QoS rules, deployment scenarios, and the fixed-IP constraint.
 
 ## Part of OpenPiste
 
