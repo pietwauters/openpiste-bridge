@@ -70,6 +70,19 @@ function pisteIp(piste) {
 // EFP1.1 command: the second field ("|EFP1.1|INFO|..." -> "INFO").
 const efp1Command = msg => msg.toString('latin1').split('|')[2] || '';
 
+// Level 1 §6/§8: a payload contains exactly one EFP1.1 message, so a
+// datagram holding several is split at each "|EFP1.1|" tag. Works on the
+// raw bytes, so the payload is passed on unchanged. Bytes before the first
+// tag (not EFP1.1) are passed on as they are, as a part of their own.
+const EFP1_TAG = Buffer.from('|EFP1.1|');
+function splitEfp1(msg) {
+  const starts = [];
+  for (let i = msg.indexOf(EFP1_TAG); i !== -1; i = msg.indexOf(EFP1_TAG, i + 1))
+    starts.push(i);
+  if (starts.length === 0 || starts[0] !== 0) starts.unshift(0);
+  return starts.map((start, k) => msg.subarray(start, starts[k + 1] ?? msg.length));
+}
+
 const topicSoftware  = piste => `openpiste/${piste.id}/software/efp1`;
 const topicApparatus = piste => `openpiste/${piste.id}/apparatus/efp1`;
 
@@ -130,8 +143,10 @@ function startCmsSide() {
         cmsIp = rinfo.address;
         log(`[${piste.id}] CMS address: ${cmsIp}`);
       }
-      mqttClient.publish(topicSoftware(piste), msg, { qos: 0, retain: false });
-      log(`[${piste.id}] UDP→MQTT  from=${rinfo.address}  bytes=${msg.length}`);
+      for (const part of splitEfp1(msg)) {
+        mqttClient.publish(topicSoftware(piste), part, { qos: 0, retain: false });
+        log(`[${piste.id}] UDP→MQTT  from=${rinfo.address}  bytes=${part.length}`);
+      }
     });
 
     sock.on('error', err => {
@@ -197,9 +212,11 @@ function startApparatusSide() {
     // Level 1 §4.6: INFO is retained, so a late-joining subscriber gets the
     // current state at once; NEXT/PREV are not, which leaves the retained
     // INFO in place.
-    const retain = efp1Command(msg) === 'INFO';
-    mqttClient.publish(topicApparatus(piste), msg, { qos: 0, retain });
-    log(`[${piste.id}] UDP→MQTT  from=${rinfo.address}  bytes=${msg.length}${retain ? '  retained' : ''}`);
+    for (const part of splitEfp1(msg)) {
+      const retain = efp1Command(part) === 'INFO';
+      mqttClient.publish(topicApparatus(piste), part, { qos: 0, retain });
+      log(`[${piste.id}] UDP→MQTT  from=${rinfo.address}  bytes=${part.length}${retain ? '  retained' : ''}`);
+    }
   });
 
   sock.on('error', err => {

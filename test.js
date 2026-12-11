@@ -29,6 +29,8 @@ const PEER_IP     = '127.0.0.2';   // address of the simulated UDP peer
 const TIMEOUT_MS  = 3000;
 
 const FAKE_HELLO = Buffer.from('|EFP1.1|HELLO|1|TestComp|||||||||||||||||');
+const FAKE_DISP  = Buffer.from('|EFP1.1|DISP|1|TestComp|1|1|1|1|3:00|000|I|E|N|H|REF|||%||||||||||||||%||||||||||||||%|');
+const FAKE_INFO2 = Buffer.from('|EFP1.1|INFO|1|TestComp|1|1|1|1|2:41|000|I|F|N|H|REF|||%||||||||||||||%||||||||||||||%|');
 const FAKE_NEXT  = Buffer.from('|EFP1.1|NEXT|1|TestComp|||||||||||||||||');
 const FAKE_INFO  = Buffer.from('|EFP1.1|INFO|1|TestComp|1|1|1|1|3:00|000|I|E|N|H|REF|||%||||||||||||||%||||||||||||||%|');
 
@@ -71,6 +73,13 @@ const nextMqtt = (client, topic) => new Promise(resolve =>
   client.on('message', (t, p) => { if (t === topic) resolve(p); }));
 const nextMqttPacket = (client, topic) => new Promise(resolve =>
   client.on('message', (t, p, packet) => { if (t === topic) resolve(packet); }));
+// Collects the next n payloads on a topic, with their MQTT packets.
+const nextMqttN = (client, topic, n) => new Promise(resolve => {
+  const got = [];
+  client.on('message', (t, p, packet) => {
+    if (t === topic && got.length < n) { got.push(packet); if (got.length === n) resolve(got); }
+  });
+});
 const nextUdp = sock => new Promise(resolve =>
   sock.once('message', (msg, rinfo) => resolve({ msg, rinfo })));
 
@@ -101,6 +110,13 @@ async function testCmsSide() {
     apparatus.publish(`openpiste/${PISTE_ID}/apparatus/efp1`, FAKE_INFO);
     const { msg } = await withTimeout(gotUdp, 'INFO at CMS');
     check('apparatus/efp1 → CMS UDP', msg.equals(FAKE_INFO));
+
+    // Two messages in one datagram → two payloads (Level 1 §6/§8).
+    const gotTwo = nextMqttN(apparatus, `openpiste/${PISTE_ID}/software/efp1`, 2);
+    cms.send(Buffer.concat([FAKE_HELLO, FAKE_DISP]), UDP_PORT, BRIDGE_IP);
+    const two = await withTimeout(gotTwo, 'two payloads from one datagram');
+    check('datagram with HELLO+DISP → two payloads',
+          two[0].payload.equals(FAKE_HELLO) && two[1].payload.equals(FAKE_DISP));
   } finally {
     cms.close(); apparatus.end(); bridge.cleanup();
   }
@@ -136,6 +152,15 @@ async function testApparatusSide() {
     apparatus.send(FAKE_NEXT, UDP_PORT, BRIDGE_IP);
     const pn = await withTimeout(gotNext, 'apparatus NEXT on apparatus/efp1');
     check('apparatus UDP NEXT → apparatus/efp1', pn.payload.equals(FAKE_NEXT));
+
+    // INFO2 + NEXT in one datagram → two payloads. (A broker clears the
+    // retain flag towards existing subscribers; the late subscriber below
+    // checks that INFO2 — not NEXT — is the retained message.)
+    const gotTwo = nextMqttN(cms, `openpiste/${PISTE_ID}/apparatus/efp1`, 2);
+    apparatus.send(Buffer.concat([FAKE_INFO2, FAKE_NEXT]), UDP_PORT, BRIDGE_IP);
+    const two = await withTimeout(gotTwo, 'two payloads from one datagram');
+    check('datagram with INFO+NEXT → two payloads',
+          two[0].payload.equals(FAKE_INFO2) && two[1].payload.equals(FAKE_NEXT));
     await sleep(200);
 
     // A late subscriber gets the INFO, retained.
@@ -144,8 +169,8 @@ async function testApparatusSide() {
       const gotRetained = nextMqttPacket(late, `openpiste/${PISTE_ID}/apparatus/efp1`);
       late.subscribe(`openpiste/${PISTE_ID}/apparatus/efp1`);
       const pr = await withTimeout(gotRetained, 'retained INFO for a late subscriber');
-      check('INFO retained, not replaced by NEXT',
-            pr.retain && pr.payload.equals(FAKE_INFO));
+      check('INFO from the split datagram retained, not replaced by NEXT',
+            pr.retain && pr.payload.equals(FAKE_INFO2));
     } finally {
       // Clear the retained test message from the broker.
       await new Promise(r => late.publish(`openpiste/${PISTE_ID}/apparatus/efp1`, '',
